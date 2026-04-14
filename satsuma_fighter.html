@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Satsuma Fighter</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { background: #111; overflow: hidden; font-family: monospace; }
+canvas { display: block; }
+#overlay {
+  position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  background: rgba(0,0,0,0.85); color: #fff; text-align: center; z-index: 10;
+}
+#overlay h1 { font-size: 32px; color: #f0c040; margin-bottom: 8px; text-shadow: 0 0 20px #f0c040; }
+#overlay p { font-size: 14px; color: #ccc; margin-bottom: 6px; line-height: 1.6; }
+#overlay button {
+  margin-top: 20px; padding: 12px 32px; background: #f0c040; color: #000;
+  border: none; border-radius: 8px; font-size: 16px; font-weight: bold;
+  cursor: pointer; font-family: monospace;
+}
+#overlay button:hover { background: #ffd700; }
+#hud {
+  position: absolute; top: 0; left: 0; width: 100%; padding: 10px 16px;
+  display: flex; justify-content: space-between; align-items: flex-start;
+  pointer-events: none; z-index: 5;
+}
+.hud-block { background: rgba(0,0,0,0.6); border-radius: 8px; padding: 6px 12px; }
+.hud-label { font-size: 11px; color: #aaa; margin-bottom: 3px; }
+.hud-bar { width: 130px; height: 10px; background: #333; border-radius: 5px; overflow: hidden; }
+.hud-fill { height: 100%; border-radius: 5px; transition: width 0.1s; }
+.hud-val { font-size: 13px; color: #fff; font-weight: bold; }
+#msg {
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  color: #f0c040; font-size: 28px; font-weight: bold; text-align: center;
+  pointer-events: none; z-index: 6; text-shadow: 2px 2px 0 #000;
+  display: none;
+}
+#controls-hint {
+  position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%);
+  background: rgba(0,0,0,0.6); color: #aaa; font-size: 11px; padding: 4px 12px;
+  border-radius: 6px; pointer-events: none; z-index: 5;
+}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="hud" style="display:none">
+  <div class="hud-block">
+    <div class="hud-label">ИГРОК</div>
+    <div class="hud-bar"><div class="hud-fill" id="php" style="width:100%;background:#2ecc71"></div></div>
+  </div>
+  <div class="hud-block" style="text-align:center">
+    <div class="hud-val" id="wave-label">Волна 1 / 3</div>
+    <div class="hud-val" id="score-val">Счёт: 0</div>
+  </div>
+  <div class="hud-block" style="text-align:right">
+    <div class="hud-label">ВРАГ</div>
+    <div class="hud-bar"><div class="hud-fill" id="ehp" style="width:100%;background:#e74c3c"></div></div>
+  </div>
+</div>
+
+<div id="msg"></div>
+
+<div id="controls-hint" style="display:none">
+  WASD — двигаться &nbsp;|&nbsp; Q/E — атака &nbsp;|&nbsp; ПРОБЕЛ — удар
+</div>
+
+<div id="overlay">
+  <h1>SATSUMA FIGHTER</h1>
+  <p>Таксисты оборзели. Автобусисты — ещё хуже.<br>
+  Разберись с ними и уедь на Сатсуме домой.</p>
+  <p style="color:#f0c040; font-size:12px;">
+    WASD — движение &nbsp;|&nbsp; ПРОБЕЛ — удар &nbsp;|&nbsp; Q — хук слева &nbsp;|&nbsp; E — хук справа
+  </p>
+  <button onclick="startGame()">НАЧАТЬ ДРАКУ</button>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+canvas.width = window.innerWidth;
+canvas.height = window.innerHeight;
+window.addEventListener('resize', () => {
+  canvas.width = window.innerWidth;
+  canvas.height = window.innerHeight;
+});
+
+const keys = {};
+window.addEventListener('keydown', e => { keys[e.code] = true; });
+window.addEventListener('keyup', e => { keys[e.code] = false; });
+
+let state = 'menu';
+let player, enemies, wave, score, msgTimer, msgText;
+let outro = false, outroTimer = 0, satsuma = { x: -200, y: 0, spd: 0 };
+
+const WAVES = [
+  { count: 2, type: 'taxi', label: 'Волна 1: Таксисты!' },
+  { count: 3, type: 'bus', label: 'Волна 2: Автобусисты!' },
+  { count: 3, type: 'mixed', label: 'Волна 3: ВСЕ СРАЗУ!' },
+];
+
+function startGame() {
+  document.getElementById('overlay').style.display = 'none';
+  document.getElementById('hud').style.display = 'flex';
+  document.getElementById('controls-hint').style.display = 'block';
+  state = 'fight';
+  score = 0;
+  wave = 0;
+  outro = false;
+  player = {
+    x: canvas.width / 2, y: canvas.height * 0.6,
+    vx: 0, vy: 0,
+    hp: 100, maxhp: 100,
+    anim: 0, facing: 1,
+    attackTimer: 0, hitTimer: 0,
+    punchL: 0, punchR: 0,
+  };
+  spawnWave();
+  loop();
+}
+
+function spawnWave() {
+  // ВОССТАНОВЛЕНИЕ ЗДОРОВЬЯ ПЕРЕД НОВОЙ ВОЛНОЙ
+  if (player) {
+    player.hp = player.maxhp;
+    document.getElementById('php').style.width = '100%';
+  }
+
+  const w = WAVES[wave];
+  enemies = [];
+  const types = w.type === 'mixed'
+    ? ['taxi','taxi','bus','bus','taxi']
+    : Array(w.count).fill(w.type);
+  for (let i = 0; i < w.count; i++) {
+    enemies.push(makeEnemy(types[i % types.length], i, w.count));
+  }
+  showMsg(w.label, 120);
+  updateWaveLabel();
+}
+
+function makeEnemy(type, i, total) {
+  const spread = 300;
+  const bx = canvas.width / 2 + (i - (total-1)/2) * (spread / Math.max(total-1,1));
+  return {
+    type, x: bx, y: canvas.height * 0.25,
+    hp: type === 'bus' ? 80 : 60,
+    maxhp: type === 'bus' ? 80 : 60,
+    vx: 0, vy: 0,
+    anim: 0, facing: -1,
+    attackTimer: Math.random() * 120 + 60,
+    hitTimer: 0,
+    anger: 0,
+  };
+}
+
+function showMsg(txt, frames) {
+  msgText = txt;
+  msgTimer = frames;
+  const el = document.getElementById('msg');
+  el.textContent = txt;
+  el.style.display = 'block';
+}
+
+function updateWaveLabel() {
+  document.getElementById('wave-label').textContent = `Волна ${wave+1} / ${WAVES.length}`;
+  document.getElementById('score-val').textContent = `Счёт: ${score}`;
+}
+
+let running = false;
+function loop() {
+  if (running) return;
+  running = true;
+  function frame() {
+    update();
+    draw();
+    if (state !== 'menu') requestAnimationFrame(frame);
+    else running = false;
+  }
+  requestAnimationFrame(frame);
+}
+
+function update() {
+  if (state !== 'fight' && !outro) return;
+
+  if (outro) {
+    outroTimer++;
+    satsuma.spd += 0.3;
+    satsuma.x += satsuma.spd;
+    if (satsuma.x > canvas.width + 300) {
+      showEndScreen();
+    }
+    return;
+  }
+
+  player.anim++;
+  if (player.hitTimer > 0) player.hitTimer--;
+  if (player.attackTimer > 0) player.attackTimer--;
+  if (player.punchL > 0) player.punchL--;
+  if (player.punchR > 0) player.punchR--;
+
+  if (msgTimer > 0) { msgTimer--; if (msgTimer === 0) document.getElementById('msg').style.display = 'none'; }
+
+  const spd = 3;
+  let dx = 0, dy = 0;
+  if (keys['KeyA'] || keys['ArrowLeft']) { dx = -spd; player.facing = -1; }
+  if (keys['KeyD'] || keys['ArrowRight']) { dx = spd; player.facing = 1; }
+  if (keys['KeyW'] || keys['ArrowUp']) dy = -spd * 0.6;
+  if (keys['KeyS'] || keys['ArrowDown']) dy = spd * 0.6;
+
+  player.x = Math.max(30, Math.min(canvas.width - 30, player.x + dx));
+  player.y = Math.max(canvas.height * 0.15, Math.min(canvas.height * 0.82, player.y + dy));
+
+  if ((keys['Space'] || keys['KeyQ'] || keys['KeyE']) && player.attackTimer <= 0) {
+    player.attackTimer = 25;
+    if (keys['KeyQ']) player.punchL = 18;
+    else if (keys['KeyE']) player.punchR = 18;
+    else { player.punchL = 10; player.punchR = 10; }
+    enemies.forEach(e => {
+      if (e.hp <= 0) return;
+      const dist = Math.hypot(e.x - player.x, e.y - player.y);
+      if (dist < 90) {
+        const dmg = keys['Space'] ? 18 : (keys['KeyQ'] || keys['KeyE']) ? 22 : 15;
+        e.hp = Math.max(0, e.hp - dmg);
+        e.hitTimer = 20;
+        e.vx += player.facing * 5;
+        e.vy -= 2;
+        if (e.hp <= 0) { score += e.type === 'bus' ? 200 : 100; updateWaveLabel(); }
+      }
+    });
+  }
+
+  enemies.forEach(e => {
+    if (e.hp <= 0) return;
+    e.anim++;
+    if (e.hitTimer > 0) e.hitTimer--;
+    if (e.vx !== 0) { e.x += e.vx; e.vx *= 0.85; }
+    if (e.vy !== 0) { e.y += e.vy; e.vy *= 0.85; }
+
+    const toX = player.x - e.x;
+    const toY = player.y - e.y;
+    const dist = Math.hypot(toX, toY);
+    e.facing = toX > 0 ? 1 : -1;
+
+    if (dist > 70) {
+      const sp = e.type === 'bus' ? 1.0 : 1.5;
+      e.x += (toX / dist) * sp;
+      e.y += (toY / dist) * sp * 0.6;
+    }
+
+    e.attackTimer--;
+    if (e.attackTimer <= 0 && dist < 85 && player.hp > 0) {
+      e.attackTimer = e.type === 'bus' ? 90 : 60;
+      const dmg = e.type === 'bus' ? 12 : 8;
+      player.hp = Math.max(0, player.hp - dmg);
+      player.hitTimer = 15;
+      player.vx = -e.facing * 4;
+    }
+  });
+
+  if (player.vx !== 0) { player.x += player.vx; player.vx *= 0.8; }
+
+  document.getElementById('php').style.width = (player.hp / player.maxhp * 100) + '%';
+  const alive = enemies.filter(e => e.hp > 0);
+  const avgHp = alive.length ? alive.reduce((a,e) => a + e.hp/e.maxhp, 0) / alive.length : 0;
+  document.getElementById('ehp').style.width = (avgHp * 100) + '%';
+
+  if (player.hp <= 0) { gameOver(); return; }
+
+  if (enemies.every(e => e.hp <= 0)) {
+    wave++;
+    if (wave >= WAVES.length) {
+      setTimeout(startOutro, 1200);
+      showMsg('ВСЕ ПОБИТЫ! Едем домой!', 80);
+      state = 'wait';
+    } else {
+      setTimeout(() => { spawnWave(); }, 1500);
+      showMsg('Волна пройдена!', 90);
+      state = 'wait';
+      setTimeout(() => { state = 'fight'; }, 1500);
+    }
+  }
+}
+
+function startOutro() {
+  outro = true;
+  satsuma.x = -220;
+  satsuma.y = canvas.height * 0.58;
+  satsuma.spd = 2;
+  document.getElementById('hud').style.display = 'none';
+  document.getElementById('controls-hint').style.display = 'none';
+  showMsg('Сатсума ждёт...', 999);
+}
+
+function showEndScreen() {
+  outro = false;
+  state = 'menu';
+  document.getElementById('msg').style.display = 'none';
+  const ov = document.getElementById('overlay');
+  ov.innerHTML = `
+    <h1 style="color:#2ecc71">ПОБЕДА!</h1>
+    <p style="font-size:20px; color:#f0c040; margin: 12px 0">Счёт: ${score}</p>
+    <p>Таксисты разбиты. Автобусисты тоже.<br>Сатсума увезла тебя в закат.</p>
+    <button onclick="location.reload()">ИГРАТЬ СНОВА</button>
+  `;
+  ov.style.display = 'flex';
+}
+
+function gameOver() {
+  state = 'menu';
+  const ov = document.getElementById('overlay');
+  ov.innerHTML = `
+    <h1 style="color:#e74c3c">ТЫ ПРОИГРАЛ</h1>
+    <p>Таксисты взяли верх...<br>Сатсума уехала без тебя.</p>
+    <p style="color:#f0c040">Счёт: ${score}</p>
+    <button onclick="location.reload()">ПОПРОБОВАТЬ СНОВА</button>
+  `;
+  ov.style.display = 'flex';
+  document.getElementById('hud').style.display = 'none';
+  document.getElementById('controls-hint').style.display = 'none';
+}
+
+function draw() {
+  const W = canvas.width, H = canvas.height;
+  ctx.clearRect(0, 0, W, H);
+
+  drawBG(W, H);
+
+  if (outro) {
+    drawOutro(W, H);
+    return;
+  }
+
+  if (state === 'menu') return;
+
+  enemies.forEach(e => { if (e.hp > 0) drawEnemy(e); });
+  drawPlayer();
+}
+
+function drawBG(W, H) {
+  ctx.fillStyle = '#87CEEB';
+  ctx.fillRect(0, 0, W, H * 0.55);
+
+  ctx.fillStyle = '#5a8a3f';
+  ctx.fillRect(0, H * 0.55, W, H * 0.15);
+
+  ctx.fillStyle = '#555';
+  ctx.fillRect(0, H * 0.7, W, H * 0.3);
+
+  ctx.fillStyle = '#777';
+  ctx.fillRect(0, H * 0.72, W, 4);
+  ctx.fillRect(0, H * 0.85, W, 4);
+
+  ctx.fillStyle = '#f0f0a0';
+  for (let x = 0; x < W; x += 80) {
+    ctx.fillRect(x, H * 0.785, 40, 6);
+  }
+
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(60, H * 0.38, 50, 40);
+  ctx.fillStyle = '#e8e8e8';
+  ctx.fillRect(55, H * 0.42, 60, 16);
+  ctx.fillStyle = '#c00';
+  ctx.fillRect(100, H * 0.38, 10, 15);
+
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(W - 140, H * 0.35, 80, 55);
+  ctx.fillStyle = '#e8e8e8';
+  ctx.fillRect(W - 148, H * 0.42, 96, 15);
+  ctx.fillStyle = '#c0c0ff';
+  for (let i = 0; i < 3; i++) {
+    ctx.fillRect(W - 138 + i * 20, H * 0.38, 14, 18);
+  }
+
+  ctx.fillStyle = '#888';
+  for (let x = 100; x < W - 100; x += 150) {
+    ctx.fillStyle = '#bbb';
+    ctx.fillRect(x, H * 0.52, 20, H * 0.18);
+    ctx.fillStyle = '#f0c040';
+    ctx.fillRect(x + 5, H * 0.53, 10, 6);
+  }
+}
+
+function drawPlayer() {
+  const p = player;
+  const t = p.anim;
+  const bobY = Math.sin(t * 0.15) * 2;
+  const legSwing = Math.sin(t * 0.2) * 12;
+  const x = p.x, y = p.y + bobY;
+  const f = p.facing;
+  const flash = p.hitTimer > 0 && Math.floor(p.hitTimer / 3) % 2 === 0;
+
+  ctx.save();
+  if (flash) ctx.globalAlpha = 0.5;
+
+  ctx.fillStyle = '#1a1a1a';
+  ctx.beginPath();
+  ctx.ellipse(x, y + 40, 18, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.moveTo(x - 8, y + 20);
+  ctx.lineTo(x - 8 + Math.cos((legSwing - 20) * Math.PI / 180) * 22, y + 42);
+  ctx.lineTo(x - 4 + Math.cos((legSwing - 20) * Math.PI / 180) * 22, y + 42);
+  ctx.lineTo(x, y + 20);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(x, y + 20);
+  ctx.lineTo(x + Math.cos((-legSwing - 20) * Math.PI / 180) * 22, y + 42);
+  ctx.lineTo(x + 4 + Math.cos((-legSwing - 20) * Math.PI / 180) * 22, y + 42);
+  ctx.lineTo(x + 8, y + 20);
+  ctx.fill();
+
+  ctx.fillStyle = '#e67e22';
+  ctx.fillRect(x - 12, y - 2, 24, 22);
+
+  const armAngle = p.attackTimer > 15 ? -40 * f : (p.attackTimer > 5 ? 20 * f : 0);
+  ctx.fillStyle = '#e67e22';
+  ctx.save();
+  ctx.translate(x - 12 * f, y + 8);
+  ctx.rotate((armAngle + (p.punchL > 0 ? -50 * f : 0)) * Math.PI / 180);
+  ctx.fillRect(-5, 0, 10, 20);
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(x + 12 * f, y + 8);
+  ctx.rotate((-armAngle + (p.punchR > 0 ? 50 * f : 0)) * Math.PI / 180);
+  ctx.fillRect(-5, 0, 10, 20);
+  ctx.restore();
+
+  ctx.fillStyle = '#fdbcb4';
+  ctx.beginPath();
+  ctx.arc(x, y - 10, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#000';
+  ctx.beginPath();
+  ctx.arc(x + 3 * f, y - 11, 2, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#3a3a3a';
+  ctx.fillRect(x - 13, y - 22, 26, 12);
+  ctx.fillStyle = '#111';
+  ctx.fillRect(x - 13, y - 24, 26, 6);
+
+  if (p.punchL > 10 || p.punchR > 10 || (p.attackTimer > 10 && p.attackTimer < 20)) {
+    const ex = x + f * 55 + (Math.random() - 0.5) * 10;
+    const ey = y - 5 + (Math.random() - 0.5) * 10;
+    ctx.fillStyle = '#f0c040';
+    ctx.font = 'bold 20px monospace';
+    ctx.fillText(['POW!','BAM!','CRASH!'][Math.floor(Math.random()*3)], ex - 20, ey);
+  }
+
+  ctx.restore();
+}
+
+function drawEnemy(e) {
+  const t = e.anim;
+  const bobY = Math.sin(t * 0.12) * 2;
+  const legSwing = Math.sin(t * 0.15) * 10;
+  const x = e.x, y = e.y + bobY;
+  const f = e.facing;
+  const isbus = e.type === 'bus';
+  const flash = e.hitTimer > 0 && Math.floor(e.hitTimer / 3) % 2 === 0;
+
+  ctx.save();
+  if (flash) ctx.globalAlpha = 0.4;
+
+  ctx.fillStyle = '#111';
+  ctx.beginPath();
+  ctx.ellipse(x, y + 40, isbus ? 22 : 18, 6, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  const pantsColor = isbus ? '#1a3a6e' : '#2c2c2c';
+  ctx.fillStyle = pantsColor;
+  ctx.beginPath();
+  ctx.moveTo(x - 9, y + 18);
+  ctx.lineTo(x - 9 + Math.cos((legSwing - 20) * Math.PI / 180) * 24, y + 44);
+  ctx.lineTo(x - 4 + Math.cos((legSwing - 20) * Math.PI / 180) * 24, y + 44);
+  ctx.lineTo(x + 2, y + 18);
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.moveTo(x - 2, y + 18);
+  ctx.lineTo(x + Math.cos((-legSwing - 20) * Math.PI / 180) * 24, y + 44);
+  ctx.lineTo(x + 5 + Math.cos((-legSwing - 20) * Math.PI / 180) * 24, y + 44);
+  ctx.lineTo(x + 9, y + 18);
+  ctx.fill();
+
+  const shirtColor = isbus ? '#1a5fb4' : '#c0392b';
+  ctx.fillStyle = shirtColor;
+  const w = isbus ? 28 : 24;
+  ctx.fillRect(x - w/2, y - 4, w, 22);
+
+  if (isbus) {
+    ctx.fillStyle = '#f0c040';
+    ctx.fillRect(x - w/2, y + 2, w, 4);
+  }
+
+  ctx.fillStyle = shirtColor;
+  ctx.save();
+  ctx.translate(x - (w/2 + 4), y + 6);
+  ctx.rotate((e.attackTimer < 20 ? -30 * f : 10) * Math.PI / 180);
+  ctx.fillRect(-5, 0, 10, 20);
+  ctx.restore();
+
+  ctx.save();
+  ctx.translate(x + w/2 + 4, y + 6);
+  ctx.rotate((e.attackTimer < 20 ? 30 * f : -10) * Math.PI / 180);
+  ctx.fillRect(-5, 0, 10, 20);
+  ctx.restore();
+
+  ctx.fillStyle = '#fdbcb4';
+  ctx.beginPath();
+  ctx.arc(x, y - 12, isbus ? 14 : 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#8B0000';
+  ctx.beginPath();
+  ctx.arc(x - 3 * f, y - 13, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  const hatColor = isbus ? '#1a3a6e' : '#f0c040';
+  ctx.fillStyle = hatColor;
+  if (isbus) {
+    ctx.fillRect(x - 16, y - 26, 32, 14);
+    ctx.fillStyle = '#0d2a55';
+    ctx.fillRect(x - 20, y - 14, 40, 4);
+    ctx.fillStyle = '#f0c040';
+    ctx.fillRect(x - 12, y - 24, 24, 4);
+  } else {
+    ctx.fillRect(x - 14, y - 24, 28, 12);
+    ctx.fillStyle = '#c09000';
+    ctx.fillRect(x - 18, y - 14, 36, 4);
+  }
+
+  if (e.hitTimer > 12) {
+    ctx.font = 'bold 18px monospace';
+    ctx.fillStyle = '#ff4444';
+    ctx.fillText(['АЙ!','ОЙ!','БЛЯ!'][Math.floor(Math.random() * 3)], x - 15, y - 35);
+  }
+
+  const hpPct = e.hp / e.maxhp;
+  ctx.fillStyle = '#333';
+  ctx.fillRect(x - 25, y - 50, 50, 6);
+  ctx.fillStyle = hpPct > 0.5 ? '#2ecc71' : hpPct > 0.25 ? '#f0c040' : '#e74c3c';
+  ctx.fillRect(x - 25, y - 50, 50 * hpPct, 6);
+
+  ctx.restore();
+}
+
+function drawOutro(W, H) {
+  drawBG(W, H);
+
+  const sx = satsuma.x;
+  const sy = satsuma.y;
+
+  ctx.save();
+
+  ctx.fillStyle = '#2ecc71';
+  ctx.fillRect(sx, sy + 10, 180, 40);
+
+  ctx.fillStyle = '#27ae60';
+  ctx.beginPath();
+  ctx.moveTo(sx + 20, sy + 10);
+  ctx.lineTo(sx + 40, sy - 20);
+  ctx.lineTo(sx + 140, sy - 20);
+  ctx.lineTo(sx + 165, sy + 10);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = '#aee';
+  ctx.fillRect(sx + 45, sy - 18, 40, 24);
+  ctx.fillRect(sx + 95, sy - 18, 35, 24);
+
+  ctx.fillStyle = '#111';
+  ctx.beginPath();
+  ctx.arc(sx + 35, sy + 50, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#555';
+  ctx.beginPath();
+  ctx.arc(sx + 35, sy + 50, 10, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#111';
+  ctx.beginPath();
+  ctx.arc(sx + 145, sy + 50, 20, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#555';
+  ctx.beginPath();
+  ctx.arc(sx + 145, sy + 50, 10, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = '#fdbcb4';
+  ctx.beginPath();
+  ctx.arc(sx + 80, sy - 14, 10, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#e67e22';
+  ctx.fillRect(sx + 72, sy - 8, 16, 16);
+
+  ctx.fillStyle = '#fff8';
+  ctx.beginPath();
+  ctx.moveTo(sx - 20, sy + 30);
+  ctx.lineTo(sx - 60, sy + 35);
+  ctx.lineTo(sx - 80, sy + 28);
+  ctx.lineTo(sx - 50, sy + 25);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+
+  ctx.font = 'bold 22px monospace';
+  ctx.fillStyle = '#f0c040';
+  ctx.textAlign = 'center';
+  ctx.fillText('Сатсума мчит домой!', W / 2, H * 0.22);
+  ctx.textAlign = 'left';
+}
+</script>
+</body>
+</html>
